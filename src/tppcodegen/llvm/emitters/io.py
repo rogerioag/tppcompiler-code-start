@@ -4,8 +4,10 @@ Emissão LLVM-IR para entrada e saída (leia e escreva):
 
   - Declaração das funções externas de E/S (ex.: leiaInteiro, leiaFlutuante,
     escrevaInteiro, escrevaFlutuante ou printf/scanf da libc).
-  - Comando 'leia(var)': lê valor da entrada padrão e armazena no endereço de var.
-  - Comando 'escreva(exp)': avalia a expressão e imprime na saída padrão.
+  - Comando 'leia(var)': lê valor da entrada padrão e armazena no endereço
+    obtido via contexto.buscar_variavel(nome).
+  - Comando 'escreva(exp)': avalia a expressão com expressions.emitir_expressao(...)
+    e imprime na saída padrão.
 """
 
 

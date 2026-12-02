@@ -82,7 +82,23 @@ O Código que deve ser gerado para uma ``atribuicao`` é apresentado no Código:
   store i32 %4, i32* @a, align 4
 ```
 
+## Atribuição a múltiplos alvos em LLVM-IR
 
+A estratégia de geração de código para esse caso de atribuição múltipla, deve explorar o formato `SSA` _(Static Single Assignment)_ do `LLVM-IR` em duas fases — avaliar primeiro, armazenar depois.
+
+Atribuição múltipla, troca e tupla (a, b := 10, 20, a, b := b, a, (a, b) := (b, a + b)):
+Na avaliação, são avaliadas todas as expressões do lado direito (_load_ e operações) guardando os resultados em registradores virtuais `SSA` temporários (ex.: %swap_b, %swap_a, %tup_sum) — sem precisar alocar variáveis temporárias extras na pilha (usando alloca).
+
+A fase de escrita somente após todas as expressões terem sido avaliadas, emitem-se as instruções de `store` nos respectivos endereços de destino (%a, %b). Isso garante semântica simultânea e evita sobrescrever $a$ antes de lê-lo na troca ou em expressões com dependência cruzada.
+
+## Encadeamento (x := y := z := 42):
+
+Avalia-se a expressão do lado direito uma única vez em um valor `SSA` e emite-se um `store` desse mesmo valor para cada alvo da direita para a esquerda $(z, y, x)$.
+
+
+## Desempacotamento de retorno múltiplo (q, r := divmod_fn(17, 5)):
+
+A função retorna uma _struct_ literal por valor `{ i32, i32 }` montada com `insertvalue`. No chamador, extrai-se cada campo com `extractvalue` para registradores SSA (%dm_q, %dm_r) e em seguida fazem-se os `stores` nos alvos $q$ e $r$.
 
 ## Testes
 
@@ -109,7 +125,7 @@ src/tppcodegen/
 └── llvm/                             # Estratégia padrão ("llvm"), usando llvmlite
     ├── __init__.py
     ├── tppcodegen.py                 # LLVMCodeGen: percorre a ASA e grava o '<arquivo>.tpp.ll'
-    ├── context.py                    # ContextoLLVM: módulo, IRBuilder, tipos, escopos e funções (a implementar)
+    ├── context.py                    # ContextoLLVM: módulo, IRBuilder, tipos, escopos e primitivas básicas prontas
     └── emitters/                     # Emissão de LLVM-IR por categoria da linguagem (a implementar)
         ├── __init__.py
         ├── declarations.py           # Declarações de variáveis globais, locais e arranjos
@@ -120,6 +136,45 @@ src/tppcodegen/
 ```
 
 A Geração de Código é executada pelo `src/tpp_compiler.py` com a opção `--codegen llvm`, que executa antes as análises léxica, sintática e semântica. A geração de código só é executada quando a análise semântica não tem erros. O `LLVMCodeGen` recebe a árvore podada e a tabela de símbolos da semântica, prepara o `ContextoLLVM` e chama as funções de `emitters/` (`emitir_declaracao_variaveis`, `emitir_declaracao_funcao`, `emitir_comando`, `emitir_expressao`, `emitir_leia`, `emitir_escreva`, ...); os erros e avisos devem ser impressos por `codegen.emitir(chave, *args, linha=..., coluna=...)`, que trata a opção `-k`.
+
+#### Primitivas prontas em `ContextoLLVM` e separação em camadas
+
+Como cada aluno pode podar a ASA de maneira diferente na Fase 3 (`src/tppsema/sema/pruning.py`), o código inicial separa a geração em **duas camadas**:
+
+1. **Primitivas LLVM-IR desacopladas da árvore (`src/tppcodegen/llvm/context.py`)**: recebem apenas dados Python simples (`nome: str`, `tipo_retorno: str`, `parametros: list[tuple[str, str]]`), sem acessar `no.children[...]`. Já estão implementadas:
+   - `setup(module_name, symbol_table=None)`: inicializa `llvmlite.binding`, cria `ir.Module` e configura `triple` e `data_layout` do alvo nativo.
+   - `tipo_llvm(tipo_tpp)` e `valor_padrao(tipo_tpp)`: convertem tipos escalares (`inteiro` → `i32`, `flutuante` → `float`, `vazio` → `void`) e retornam a constante zero padrão.
+   - `iniciar_funcao(nome, tipo_retorno="vazio", parametros=None)`: mapeia `principal` → `main`, cria `ir.Function`, abre o bloco `entry`, posiciona `self.builder` e aloca cada parâmetro formal na pilha (`alloca` + `store`) em `self.locais` — isso permite reatribuir parâmetros dentro da função (como `n := n - 1` em `fatorial`), uniformizando `load`/`store` em todo o compilador.
+   - `finalizar_funcao()`: garante que o bloco básico atual possua instrução terminadora (`ret void`, `ret i32 0` ou `ret float 0.0`, cobrindo procedimentos `vazio` e `principal` vazia em `codegen-test-001.tpp`) e limpa o escopo local.
+   - `alocar_global(nome, tipo_tpp, inicializador=None)`, `alocar_local(nome, tipo_tpp)` (inserindo `alloca` no início do bloco `entry`) e `buscar_variavel(nome)` (busca local → global).
+   - `validar()` e `salvar(output_path, validar=True)`: validam o módulo com `binding.parse_assembly` + `verify()` e gravam o arquivo `.ll`.
+2. **Emissores da ASA (`src/tppcodegen/llvm/emitters/`)**: o aluno implementa a extração dos dados a partir dos nós da **sua** ASA podada (ou da sua `TabelaSimbolos`) e chama as primitivas do `ContextoLLVM`.
+
+Por exemplo, em `src/tppcodegen/llvm/emitters/functions.py`, ao visitar um nó de declaração de função, o fluxo esperado é:
+
+```{#lst:emitter:funcao .python caption="Fluxo de uso de ContextoLLVM em emitters/functions.py"}
+def emitir_declaracao_funcao(no, contexto, codegen):
+    # Extrair da sua ASA podada (ou de contexto.symbol_table):
+    nome = ...          # ex.: "principal" ou "soma"
+    tipo_retorno = ...  # ex.: "inteiro", "flutuante" ou "vazio"
+    parametros = ...    # ex.: [("a", "inteiro"), ("b", "inteiro")]
+    no_corpo = ...      # nó com os comandos/declarações do corpo
+
+    contexto.iniciar_funcao(nome, tipo_retorno, parametros)
+    for filho in no_corpo.children:
+        commands.emitir_comando(filho, contexto, codegen)
+    contexto.finalizar_funcao()
+```
+
+A tabela abaixo resume o que já é fornecido no código inicial e o que deve ser implementado pelos alunos:
+
+| Fornecido pronto em `ContextoLLVM` | A implementar em `emitters/` (e extensões) |
+| :--- | :--- |
+| `setup(module_name)`, `validar()` e `salvar(output_path)` | Travessia da ASA podada e despacho por tipo de nó em `LLVMCodeGen` |
+| `tipo_llvm(tipo_tpp)` e `valor_padrao(tipo_tpp)` para escalares | Extensão de tipos para arranjos (`ir.ArrayType`, ponteiros de parâmetro) e retorno múltiplo (`ir.LiteralStructType`) |
+| `iniciar_funcao(...)` e `finalizar_funcao()` | `emitir_chamada_funcao` e `emitir_retorna` (com coerções e retorno múltiplo) |
+| `alocar_global(...)`, `alocar_local(...)` e `buscar_variavel(...)` | Arranjos (indexação com `gep` e inicializadores `{...}`) |
+| Estrutura modular em `emitters/` com stubs comentados | `emitir_expressao` (aritméticas, relacionais, lógicas, `sitofp`/`fptosi`), `se`/`senão`, `repita`/`até`, `leia`/`escreva` e atribuição múltipla/encadeada |
 
 Para que os testes possam ser automatizados, o `Github` executa o `tests/tppcodegen_test.py` a cada `commit`. Para cada arquivo `<nome>.tpp` de `tests/codegen-tests/`, são executados três tipos de teste:
 
@@ -177,6 +232,66 @@ def test_code_execution(codegen_type, input_file, tmp_path):
 ```
 
 Os testes podem ser executados localmente com `pytest -v tests/tppcodegen_test.py`. Os testes `test_llvm_ir` e `test_code_execution` precisam que o `llvm-diff` e o `clang` estejam instalados.
+
+#### Casos de teste das extensões da TPP v1.1
+
+Além dos casos básicos (`codegen-test-001.tpp` a `codegen-test-032.tpp`), a suíte em `tests/codegen-tests/` inclui testes específicos para as extensões da gramática v1.1 (com saídas de execução em `.tpp.ll.exe.out`):
+
+| Teste | O que verifica | Saída esperada (`.ll.exe.out`) |
+| :--- | :--- | :--- |
+| `codegen-test-033.tpp` | Atribuição múltipla (`a, b := 10, 20`) e troca simultânea (`a, b := b, a`) | `20`, `10` |
+| `codegen-test-034.tpp` | Tuplas com dependência cruzada (`(a, b) := (b, a + b)` em laço Fibonacci) | `8`, `13` |
+| `codegen-test-035.tpp` | Atribuição encadeada (`x := y := z := 42`) e declaração com inicialização encadeada (`inteiro: w := z := 7`) | `42`, `42`, `7`, `7` |
+| `codegen-test-036.tpp` | Retorno múltiplo `(inteiro, inteiro) divmod_fn` e desempacotamento (`q, r := divmod_fn(17, 5)`) | `3`, `2` |
+| `codegen-test-037.tpp` | Retorno múltiplo com tipos distintos `(inteiro, flutuante)` e desempacotamento em tupla `(s, m) := soma_e_media(10, 20)` | `30`, `1` |
+| `codegen-test-038.tpp` | Inicialização parcial de vetor (`inteiro: v[5] := {1, 2}`) e matriz 2D (`inteiro: m[2][2] := {{10, 20}, {30, 40}}`) | `3`, `50` |
+
+#### Como testar as primitivas e a geração de código
+
+É possível validar a implementação em três níveis progressivos:
+
+1. **Testes unitários isolados das primitivas (`tests/test_codegen_context.py`)**: testa `ContextoLLVM` diretamente com `pytest`, sem depender da ASA nem da análise semântica, validando o LLVM-IR gerado e executando com `clang` e `lli`:
+
+```bash
+pytest tests/test_codegen_context.py -v
+```
+
+2. **Inspeção e execução direta via terminal (`python`, `lli`, `clang` e `llvm-diff`)**: útil para inspecionar o IR gerado e testar funções isoladas no shell:
+
+```bash
+# Inspecionar o IR gerado por ContextoLLVM
+python -c "
+from src.tppcodegen.llvm.context import ContextoLLVM
+ctx = ContextoLLVM()
+ctx.setup('exemplo.tpp')
+ctx.iniciar_funcao('principal', 'inteiro', [])
+ctx.finalizar_funcao()
+ctx.validar()
+print(ctx.module)
+"
+
+# Executar um .ll diretamente com o interpretador LLVM (verifica o código de retorno)
+lli saida.ll; echo $?
+
+# Compilar para binário nativo e executar
+clang saida.ll -o saida.exe && ./saida.exe
+
+# Comparar estruturalmente com o gabarito LLVM-IR
+llvm-diff saida.ll tests/codegen-tests/codegen-test-001.tpp.ll.out
+```
+
+3. **Testes integrados da Fase 4 (CLI e `tests/tppcodegen_test.py`)**: conforme os emissores forem implementados, execute pela CLI ou filtre casos específicos no `pytest`:
+
+```bash
+# Executar a geração de código para um arquivo específico pela CLI
+python src/tpp_compiler.py --codegen llvm tests/codegen-tests/codegen-test-001.tpp
+
+# Rodar apenas os testes do caso 001 (.codegen.out, llvm-diff e execução com clang)
+pytest tests/tppcodegen_test.py -k "001" -v
+
+# Rodar toda a suíte da Fase 4
+pytest tests/tppcodegen_test.py -v
+```
 
 A ideia é que em uma _execução normal_ as mensagens de erros sejam recuperadas e impressas na saída padrão (terminal).
 

@@ -10,7 +10,13 @@ Emissão LLVM-IR para comandos de controle de fluxo e atribuição:
 
 def emitir_comando(no, contexto, codegen):
     """
-    Despacha a emissão de um comando (atribuição, se, repita, leia, escreva, retorna, chamada).
+    Despacha a emissão de um comando (declaração local, atribuição, se, repita,
+    leia, escreva, retorna ou chamada de função).
+
+    Dica para atribuição escalar:
+      ptr = contexto.buscar_variavel(nome_alvo)
+      val = expressions.emitir_expressao(no_valor, contexto, codegen)
+      contexto.builder.store(val, ptr)
     """
     # TODO (alunos): implementar o despacho e a tradução dos comandos da linguagem TPP.
     pass

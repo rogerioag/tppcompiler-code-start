@@ -3,9 +3,10 @@
 Emissão LLVM-IR para expressões:
 
   - Literais inteiros e flutuantes (ir.Constant).
-  - Leitura de variáveis escalares (load) e indexação de arranjos (gep + load).
+  - Leitura de variáveis escalares (contexto.buscar_variavel + builder.load)
+    e indexação de arranjos (builder.gep + builder.load).
   - Operações aritméticas inteiras (add, sub, mul, sdiv) e flutuantes (fadd, fsub, fmul, fdiv).
-  - Operações relacionais (icmp / fcmp) e lógicas (&&, ||, !).
+  - Operações relacionais (icmp_signed / fcmp_ordered) e lógicas (&&, ||, !).
   - Promoções e coerções de tipo (sitofp / fptosi / zext).
 """
 
