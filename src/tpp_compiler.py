@@ -50,13 +50,11 @@ def etapa_final(argv):
 
 
 def tratador_de_erros(etapa):
-    """Mensagens de uso/arquivo por etapa (ERR-SYN, ERR-SEM, ERR-CODEGEN ou ERR-GLOB)."""
+    """Mensagens de uso/arquivo por etapa (ERR-SYN, ERR-SEM ou ERR-GLOB)."""
     if etapa == "parser":
         return MyError('ParserErrors'), 'ERR-SYN'
     if etapa == "sema":
         return MyError('SemaErrors'), 'ERR-SEM'
-    if etapa == "codegen":
-        return MyError('CodeGenErrors'), 'ERR-CODEGEN'
     return MyError('GlobalErrors'), 'ERR-GLOB'
 
 
